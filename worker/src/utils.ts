@@ -1,6 +1,7 @@
 import { Context } from "hono";
 import { UserSettings, RoleAddressConfig } from "./models";
 import { CONSTANTS } from "./constants";
+import { timingSafeEqualStrings } from "./utils/crypto";
 
 export const getJsonObjectValue = <T = any>(
     value: string | any
@@ -105,18 +106,17 @@ export const getIntValue = (
     defaultValue: number = 0
 ): number => {
     if (typeof value === "number") {
-        return value;
+        return Number.isFinite(value) ? Math.trunc(value) : defaultValue;
     }
-    if (typeof value === "string") {
-        try {
-            return parseInt(value);
-        } catch (e) {
-            console.error(`Failed to parse int value: ${value}`);
-        }
-    }
-    return defaultValue;
-}
+    if (typeof value !== "string" || value.trim() === "") return defaultValue;
 
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return defaultValue;
+
+    // Validate the whole string, then keep the legacy integer interpretation.
+    const integer = parseInt(value);
+    return Number.isFinite(integer) ? integer : Math.trunc(parsed);
+};
 export const getStringArray = (
     value: string | string[] | undefined | null
 ): string[] => {
@@ -294,20 +294,19 @@ export const getAnotherWorkerList = (c: Context<HonoCustomType>): AnotherWorker[
 }
 
 export const getPasswords = (c: Context<HonoCustomType>): string[] => {
-    if (!c.env.PASSWORDS) {
+    if (c.env.PASSWORDS === undefined || c.env.PASSWORDS === "") {
         return [];
     }
-    // check if PASSWORDS is an array, if not use json.parse
-    if (!Array.isArray(c.env.PASSWORDS)) {
-        try {
-            const res = JSON.parse(c.env.PASSWORDS) as string[];
-            return res.filter((item) => item.length > 0);
-        } catch (e) {
-            console.error("Failed to parse PASSWORDS", e);
-            return [];
+    try {
+        const passwords: unknown = Array.isArray(c.env.PASSWORDS)
+            ? c.env.PASSWORDS : JSON.parse(c.env.PASSWORDS);
+        if (!Array.isArray(passwords) || passwords.some(password => typeof password !== "string")) {
+            throw new Error("Invalid PASSWORDS configuration");
         }
+        return passwords.filter(password => password.length > 0);
+    } catch {
+        throw new Error("Invalid PASSWORDS configuration");
     }
-    return c.env.PASSWORDS.filter((item) => item.length > 0);
 }
 
 export const getAdminPasswords = (c: Context<HonoCustomType>): string[] => {
@@ -329,9 +328,8 @@ export const getAdminPasswords = (c: Context<HonoCustomType>): string[] => {
 
 export const checkIsAdmin = (c: Context<HonoCustomType>): boolean => {
     const adminPasswords = getAdminPasswords(c);
-    if (!adminPasswords.length) return false;
     const adminAuth = c.req.raw.headers.get("x-admin-auth");
-    return !!adminAuth && adminPasswords.includes(adminAuth);
+    return !!adminAuth && adminPasswords.some(p => typeof p === "string" && timingSafeEqualStrings(p, adminAuth));
 }
 
 export const getEnvStringList = (value: string | string[] | undefined): string[] => {

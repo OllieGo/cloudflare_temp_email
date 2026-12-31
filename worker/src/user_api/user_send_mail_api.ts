@@ -1,4 +1,5 @@
 import { Context } from "hono";
+import { BusinessException } from "../business_exception";
 
 import { handleListQuery } from "../common";
 import i18n from "../i18n";
@@ -32,10 +33,11 @@ const settings = async (c: Context<HonoCustomType>): Promise<Response> => {
     if (address instanceof Response) {
         return address;
     }
-    const { balance } = await getSendBalanceState(c, address);
+    const { balance, reviewStatus } = await getSendBalanceState(c, address);
     return c.json({
         address,
         send_balance: balance || 0,
+        send_access_status: reviewStatus,
     });
 }
 
@@ -64,6 +66,7 @@ const send = async (c: Context<HonoCustomType>): Promise<Response> => {
         const reqJson = await c.req.json();
         await sendMail(c, address, reqJson);
     } catch (error) {
+        if (error instanceof BusinessException) return c.text(error.message, error.status);
         console.error("Failed to send user mail", error);
         return c.text(`Failed to send mail ${(error as Error).message}`, 400);
     }

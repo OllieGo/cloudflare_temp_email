@@ -4,6 +4,7 @@ import i18n from "../i18n";
 import { sendMail } from "../mails_api/send_mail_api";
 import { ensureSendMailLimit, increaseSendMailLimitCount } from "../mails_api/send_mail_limit_utils";
 import { getMailDomain } from "../utils";
+import { decodeBase64Attachment } from "./send_mail_attachments";
 
 const getAdminSendMailErrorMessage = (
     msgs: ReturnType<typeof i18n.getMessagesbyContext>,
@@ -87,12 +88,12 @@ export const sendMailByBindingAdmin = async (c: Context<HonoCustomType>) => {
             ...(cc ? { cc } : {}),
             ...(bcc ? { bcc } : {}),
             ...(replyTo ? { replyTo } : {}),
-            ...(attachments && attachments.length ? { attachments } : {}),
+            ...(attachments && attachments.length ? { attachments: attachments.map(decodeBase64Attachment) } : {}),
             ...(headers ? { headers } : {}),
         });
         await increaseSendMailLimitCount(c);
-    } catch (e) {
-        console.error("Admin raw send_mail failed", e);
+    } catch (e: any) {
+        console.error("Admin raw send_mail failed", e?.code, e?.message, e);
         return c.text(getAdminSendMailErrorMessage(msgs, e), 400)
     }
     return c.json({ status: "ok" });

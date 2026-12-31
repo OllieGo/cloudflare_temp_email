@@ -55,17 +55,23 @@ type Bindings = {
     JWT_SECRET: string
     BLACK_LIST: string | undefined
     ENABLE_AUTO_REPLY: string | boolean | undefined
+    ENABLE_WEB_PUSH?: string | boolean
+    VAPID_PUBLIC_KEY?: string
+    VAPID_PRIVATE_KEY?: string
+    VAPID_SUBJECT?: string
     ENABLE_WEBHOOK: string | boolean | undefined
+    DISABLE_USER_SYSTEM: string | boolean | undefined
     ENABLE_USER_CREATE_EMAIL: string | boolean | undefined
     DISABLE_ANONYMOUS_USER_CREATE_EMAIL: string | boolean | undefined
     ENABLE_USER_DELETE_EMAIL: string | boolean | undefined
     ENABLE_ADDRESS_PASSWORD: string | boolean | undefined
+    ADDRESS_PASSWORD_LOGIN_ONLY: string | boolean | undefined
     ENABLE_AGENT_EMAIL_INFO: string | boolean | undefined
     ENABLE_REDEEM_CODE: string | boolean | undefined
     REDEEM_CODE_URL: string | undefined
     SMTP_IMAP_PROXY_CONFIG: string | SmtpImapProxyConfig | undefined
-    ENABLE_INDEX_ABOUT: string | boolean | undefined
     DEFAULT_SEND_BALANCE: number | string | undefined
+    DISABLE_ANONYMOUS_DEFAULT_SEND_BALANCE?: boolean | string
     NO_LIMIT_SEND_ROLE: string | undefined | null
     ADMIN_CONTACT: string | undefined
     COPYRIGHT: string | undefined
@@ -104,9 +110,11 @@ type Bindings = {
     // SMTP config
     SMTP_CONFIG: string | object | undefined
     SEND_MAIL_DOMAINS: string | string[] | undefined
+    SEND_MAIL_FALLBACK_PROVIDERS?: string
 
     // telegram config
     TELEGRAM_BOT_TOKEN: string
+    TELEGRAM_WEBHOOK_SECRET: string | undefined
     TG_MAX_ADDRESS: number | undefined
     TG_BOT_INFO: string | object | undefined
     TG_ALLOW_USER_LANG: string | boolean | undefined
@@ -121,15 +129,40 @@ type Bindings = {
     AI_EXTRACT_MODE: string | undefined
     AI_EXTRACT_MODEL: string | undefined
 
+    ENABLE_AI_SEND_REVIEW?: string | boolean
+    AI_SEND_REVIEW_PROVIDER?: string
+    AI_SEND_REVIEW_MODEL?: string
+    AI_SEND_REVIEW_BASE_URL?: string
+    AI_SEND_REVIEW_API_KEY?: string
+    AI_SEND_REVIEW_PROMPT?: string
+
+    ENABLE_MAIL_PROCESSING?: string | boolean
+    ENABLE_CUSTOM_MAIL_PROCESSING?: string | boolean
+    ENABLE_MAIL_PROCESSING_READ_FROM_SERVER?: string | boolean
+    MAIL_PROCESSING_MAX_INPUT_LENGTH?: string | number
+    MAIL_PROCESSING_PROVIDER?: string
+    MAIL_PROCESSING_MODEL?: string
+    MAIL_PROCESSING_BASE_URL?: string
+    MAIL_PROCESSING_API_KEY?: string
+    MAIL_PROCESSING_SUMMARY_PROMPT?: string
+    MAIL_PROCESSING_TRANSLATION_PROMPT?: string
+
     // gzip compression for raw_mails
     ENABLE_MAIL_GZIP: string | boolean | undefined
+    ENABLE_RAW_MAIL_CHUNKS: string | boolean | undefined
     ENABLE_MAIL_READ_STATUS: string | boolean | undefined
+    ENABLE_ADDRESS_EXPIRY: string | boolean | undefined
     CLEANUP_BATCH_SIZE: string | number | undefined
 }
+
+type JwtType = 'address_credential_login' | 'address_password_login'
 
 type JwtPayload = {
     address: string
     address_id: number
+    type?: JwtType
+    iat?: number
+    exp?: number
 }
 
 type UserPayload = {
@@ -186,7 +219,10 @@ type ParsedEmailContext = {
 type SubdomainForwardAddressList = {
     domains: string[] | undefined | null,
     forward: string,
+    deleteOriginal?: boolean,
     // 来源地址正则匹配 (可选，兼容原配置)
     sourcePatterns?: string[] | undefined | null,  // 来源地址正则表达式列表
     sourceMatchMode?: 'any' | 'all' | undefined,   // 匹配模式: any-任一匹配, all-全部匹配
+    recipientPatterns?: string[] | undefined | null,
+    recipientMatchMode?: 'any' | 'all' | undefined,
 }

@@ -10,7 +10,7 @@ import { api } from '../../api'
 // @ts-ignore
 import Login from '../common/Login.vue';
 
-const { jwt, telegramApp } = useGlobalState()
+const { jwt, settings, telegramApp } = useGlobalState()
 // @ts-ignore
 const message = useMessage()
 
@@ -37,7 +37,7 @@ const newAddressPath = async (
     cf_token: string,
     enableRandomSubdomain: boolean
 ) => {
-    return await api.fetch("/telegram/new_address", {
+    return await api.fetch<{ jwt: string; password?: string }>("/telegram/new_address", {
         method: "POST",
         body: JSON.stringify({
             initData: telegramApp.value.initData,
@@ -93,16 +93,19 @@ const columns = [
                 ),
                 h(NPopconfirm,
                     {
-                        onPositiveClick: () => {
-                            api.fetch(`/telegram/unbind_address`, {
-                                method: 'POST',
-                                body: JSON.stringify({
-                                    initData: telegramApp.value.initData,
-                                    address: row.address
+                        onPositiveClick: async () => {
+                            const current = row.address === settings.value.address
+                            const token = jwt.value
+                            try {
+                                await api.fetch(`/telegram/unbind_address`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ initData: telegramApp.value.initData, address: row.address })
                                 })
-                            });
-                            jwt.value = ""
-                            location.reload()
+                                if (current && jwt.value === token) jwt.value = ""
+                                location.reload()
+                            } catch (error) {
+                                message.error((error as Error).message || "error")
+                            }
                         }
                     },
                     {
@@ -138,7 +141,7 @@ onMounted(async () => {
                 </div>
             </n-tab-pane>
             <n-tab-pane name="bind" :tab="t('bind')">
-                <Login :newAddressPath="newAddressPath" :bindUserAddress="bindAddress" />
+                <Login :newAddressPath="newAddressPath" :bindUserAddress="bindAddress" :enable-expiry="false" />
             </n-tab-pane>
         </n-tabs>
     </div>

@@ -6,6 +6,7 @@ import utils, { checkCfTurnstile, getJsonSetting, checkUserPassword, getUserRole
 import { CONSTANTS } from "../constants";
 import { GeoData, UserInfo, UserSettings } from "../models";
 import { sendMail } from "../mails_api/send_mail_api";
+import { timingSafeEqualStrings } from "../utils/crypto";
 
 export default {
     verifyCode: async (c: Context<HonoCustomType>) => {
@@ -15,6 +16,7 @@ export default {
         try {
             await checkCfTurnstile(c, cf_token);
         } catch (error) {
+            console.warn("verify_code rejected:", cf_token ? "Turnstile verification failed" : "Missing Turnstile token");
             return c.text(msgs.TurnstileCheckFailedMsg, 400)
         }
         const value = await getJsonSetting(c, CONSTANTS.USER_SETTINGS_KEY);
@@ -25,6 +27,7 @@ export default {
             && settings.mailAllowList
             && !includesDomain(settings.mailAllowList, mailDomain)
         ) {
+            console.warn("verify_code rejected: Email domain not on the allowlist");
             return c.text(`${msgs.UserMailDomainMustInMsg} ${JSON.stringify(settings.mailAllowList, null, 2)}`, 400)
         }
         // check email regex
@@ -32,6 +35,7 @@ export default {
             try {
                 const regex = new RegExp(settings.emailCheckRegex);
                 if (!regex.test(email)) {
+                    console.warn("verify_code rejected: Email did not match the configured regex");
                     return c.text(`${msgs.UserEmailNotMatchRegexMsg}: /${settings.emailCheckRegex}/`, 400)
                 }
             } catch (e) {
@@ -39,27 +43,36 @@ export default {
             }
         }
         if (!settings.verifyMailSender) {
+            console.warn("verify_code rejected: Verification sender not configured");
             return c.text(msgs.VerifyMailSenderNotSetMsg, 400)
         }
         // check if code exists in KV
         const tmpcode = await c.env.KV.get(`temp-mail:${email}`)
         if (tmpcode) {
+            console.warn("verify_code rejected: Previous code still active");
             return c.text(msgs.CodeAlreadySentMsg, 400)
         }
         // generate code 6 digits and convert to string
         const code = Math.floor(100000 + Math.random() * 900000).toString();
         // send code to email
-        try {
-            await sendMail(c, settings.verifyMailSender, {
-                from_name: "Temp Mail Verify",
-                to_name: '',
-                to_mail: email as string,
-                subject: "Temp Mail Verify code",
-                content: `Your verify code is ${code}`,
-                is_html: false,
-            })
-        } catch (e) {
-            return c.text(`Failed to send verify code: ${(e as Error).message}`, 500)
+        const mail = {
+            from_name: msgs.VerifyMailSenderName,
+            to_name: '',
+            to_mail: email as string,
+            subject: msgs.VerifyMailSubject,
+            content: msgs.VerifyMailContent.replace("{code}", code),
+            is_html: false,
+        };
+        const senders = [...new Set([settings.verifyMailSender, ...settings.fallbackEmailSenders])];
+        for (const [index, address] of senders.entries()) {
+            try {
+                await sendMail(c, address, mail, { isAdmin: true });
+                break;
+            } catch (error) {
+                if (index === senders.length - 1) {
+                    return c.text(`Failed to send verify code: ${(error as Error).message}`, 500);
+                }
+            }
         }
         // save to KV
         await c.env.KV.put(`temp-mail:${email}`, code, { expirationTtl: 300 });
@@ -184,7 +197,7 @@ export default {
     login: async (c: Context<HonoCustomType>) => {
         const { email, password, cf_token } = await c.req.json();
         const msgs = i18n.getMessagesbyContext(c);
-        if (!email || !password) return c.text(msgs.InvalidEmailOrPasswordMsg, 400);
+        if (!email || typeof password !== 'string' || !password) return c.text(msgs.InvalidEmailOrPasswordMsg, 400);
         // check cf turnstile if global turnstile is enabled
         if (utils.isGlobalTurnstileEnabled(c)) {
             try {
@@ -195,12 +208,12 @@ export default {
         }
         const { id: user_id, password: dbPassword } = await c.env.DB.prepare(
             `SELECT id, password FROM users where user_email = ?`
-        ).bind(email).first() || {};
+        ).bind(email).first<{ id: number; password: string }>() || {};
         if (!dbPassword) {
             return c.text(msgs.UserNotFoundMsg, 400)
         }
         // TODO: need check password use random salt
-        if (dbPassword != password) {
+        if (!timingSafeEqualStrings(dbPassword, password)) {
             return c.text(msgs.InvalidEmailOrPasswordMsg, 400)
         }
         // create jwt

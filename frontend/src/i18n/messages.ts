@@ -2,14 +2,20 @@ import { MESSAGE_REGISTRY, getMessageSource } from './message-registry'
 
 import type { MessageKey, MessageNamespace } from './message-registry'
 
+import { arMessages } from './locales/source/ar'
 import { deMessages } from './locales/source/de'
 import { esMessages } from './locales/source/es'
+import { frMessages } from './locales/source/fr'
+import { itMessages } from './locales/source/it'
 import { jaMessages } from './locales/source/ja'
 import { ptBRMessages } from './locales/source/ptBR'
+import { ruMessages } from './locales/source/ru'
+import { viMessages } from './locales/source/vi'
+import { zhHantMessages } from './locales/source/zhHant'
 
 import type { SupportedLocale } from './locale-registry'
 
-type LocaleTree = Record<string, unknown>
+type LocaleTree = { [key: string]: string | LocaleTree }
 type SourceLocale = Extract<SupportedLocale, 'en' | 'zh'>
 type AdditionalLocale = Exclude<SupportedLocale, SourceLocale>
 
@@ -18,9 +24,15 @@ const additionalLocaleSources: Record<AdditionalLocale, Record<string, string>> 
   'pt-BR': ptBRMessages,
   ja: jaMessages,
   de: deMessages,
+  ar: arMessages,
+  fr: frMessages,
+  ru: ruMessages,
+  it: itMessages,
+  vi: viMessages,
+  'zh-Hant': zhHantMessages,
 }
 
-const setNestedValue = (target: LocaleTree, path: string, value: unknown) => {
+const setNestedValue = (target: LocaleTree, path: string, value: string) => {
   const segments = path.split('.')
   let current: LocaleTree = target
 
@@ -70,6 +82,12 @@ export const I18N_MESSAGES: Record<SupportedLocale, LocaleTree> = {
   'pt-BR': buildAdditionalLocaleMessages('pt-BR'),
   ja: buildAdditionalLocaleMessages('ja'),
   de: buildAdditionalLocaleMessages('de'),
+  ar: buildAdditionalLocaleMessages('ar'),
+  fr: buildAdditionalLocaleMessages('fr'),
+  ru: buildAdditionalLocaleMessages('ru'),
+  it: buildAdditionalLocaleMessages('it'),
+  vi: buildAdditionalLocaleMessages('vi'),
+  'zh-Hant': buildAdditionalLocaleMessages('zh-Hant'),
 }
 
 export const getLocalizedMessage = (

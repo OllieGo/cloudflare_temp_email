@@ -2,6 +2,9 @@ import { Context } from 'hono';
 import i18n from '../i18n';
 import utils, { getBooleanValue, hashPassword, checkCfTurnstile } from '../utils';
 import { Jwt } from 'hono/utils/jwt';
+import { createAddressPasswordLoginToken } from '../address_auth';
+import { isAddressExpired } from '../utils/address_expiry';
+import { timingSafeEqualStrings } from '../utils/crypto';
 
 export default {
     // 修改地址密码
@@ -45,7 +48,7 @@ export default {
             return c.text(msgs.PasswordLoginDisabledMsg, 403);
         }
 
-        if (!email || !password) {
+        if (!email || typeof password !== 'string' || !password) {
             return c.text(msgs.EmailPasswordRequiredMsg, 400);
         }
 
@@ -61,22 +64,27 @@ export default {
         // 查找地址
         const address = await c.env.DB.prepare(
             `SELECT * FROM address WHERE name = ?`
-        ).bind(email).first();
+        ).bind(email).first<{ id: number; name: string; password: string | null; expires_at?: string | null }>();
 
         if (!address) {
             return c.text(msgs.AddressNotFoundMsg, 404);
         }
+        if (isAddressExpired(c, address.expires_at)) {
+            return c.text(msgs.AddressNotFoundMsg, 404);
+        }
 
         // NOTE: password is the frontend SHA-256 hash, compared directly with address.password.
-        if (address.password !== password) {
+        if (!address.password || !timingSafeEqualStrings(address.password, password)) {
             return c.text(msgs.InvalidEmailOrPasswordMsg, 401);
         }
 
         // 创建JWT
-        const jwt = await Jwt.sign({
-            address: address.name,
-            address_id: address.id
-        }, c.env.JWT_SECRET, "HS256");
+        const jwt = getBooleanValue(c.env.ADDRESS_PASSWORD_LOGIN_ONLY)
+            ? await createAddressPasswordLoginToken(c, address.name, address.id)
+            : await Jwt.sign({
+                address: address.name,
+                address_id: address.id
+            }, c.env.JWT_SECRET, "HS256");
 
         return c.json({
             jwt: jwt,

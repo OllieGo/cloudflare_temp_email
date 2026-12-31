@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import UiChoiceRow from '@/components/ui/UiChoiceRow.vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useScopedI18n } from '@/i18n/app'
 import { isValidFilterExpression, type FilterExpression, type FilterField, type FilterOperator } from '@/utils/filter'
 
@@ -16,6 +17,7 @@ const emit = defineEmits<{
     'validity-change': [valid: boolean]
 }>()
 const { t } = useScopedI18n('components.FilterEditor')
+const modeName = useId()
 const mode = ref('visual')
 const json = ref('')
 const jsonError = ref(false)
@@ -70,10 +72,9 @@ watch([rulesValid, jsonError], ([valid, error]) => emit('validity-change', valid
     <div class="filter-editor" :class="{ nested: depth > 1 }" data-testid="filter-editor">
         <n-flex v-if="depth === 1" justify="space-between" align="center" class="editor-toolbar">
             <n-text depth="3">{{ t('hint') }}</n-text>
-            <n-radio-group :value="mode" size="small" @update:value="changeMode">
-                <n-radio-button value="visual" :disabled="jsonError">{{ t('visual') }}</n-radio-button>
-                <n-radio-button value="json">JSON</n-radio-button>
-            </n-radio-group>
+            <UiChoiceRow :model-value="mode" :name="modeName" hide-label :label="t('hint')" class="tw:min-w-28 tw:flex-1"
+                :options="[{ value: 'visual', label: t('visual'), disabled: jsonError }, { value: 'json', label: 'JSON' }]"
+                @update:model-value="changeMode" />
         </n-flex>
         <template v-if="depth === 1 && mode === 'json'">
             <n-input :value="json" type="textarea" :autosize="{ minRows: 8, maxRows: 24 }"
@@ -88,7 +89,7 @@ watch([rulesValid, jsonError], ([valid, error]) => emit('validity-change', valid
                     :aria-label="t('logic')" @update:value="changeType" />
                 <n-button v-if="model" size="small" quaternary type="error" @click="update(null)">{{ t('remove') }}</n-button>
             </n-flex>
-            <template v-if="group">
+            <template v-if="group && model">
                 <FilterEditor v-for="(child, index) in model.children" :key="index"
                     :model-value="child" :fields="fields" :operators="operators" :depth="depth + 1"
                     :allow-custom-fields="allowCustomFields" :is-field-allowed="isFieldAllowed"
@@ -117,12 +118,12 @@ watch([rulesValid, jsonError], ([valid, error]) => emit('validity-change', valid
 <style scoped>
 .filter-editor { min-width: 0; width: 100%; box-sizing: border-box; }
 .editor-toolbar, .node-toolbar { margin-bottom: 12px; }
-.nested { border-left: 2px solid var(--n-border-color, #8884); padding-left: 14px; margin: 12px 0; }
+.nested { border-inline-start: 2px solid var(--n-border-color, #8884); padding-inline-start: 14px; margin: 12px 0; }
 .group-select { width: 180px; }
 .condition-inputs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr); gap: 8px; }
 .condition-options { margin-top: 8px; }
 @media (max-width: 640px) {
     .condition-inputs { grid-template-columns: minmax(0, 1fr); }
-    .nested { padding-left: 8px; }
+    .nested { padding-inline-start: 8px; }
 }
 </style>

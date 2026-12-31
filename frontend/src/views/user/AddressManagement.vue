@@ -1,30 +1,57 @@
-<script setup>
-import { ref, h, onMounted, watch } from 'vue';
+<script setup lang="ts">
+import { computed, ref, h, onMounted, watch, useId } from 'vue';
 import { useScopedI18n } from '@/i18n/app'
 import { useRouter } from 'vue-router';
-import { NBadge, NPopconfirm, NButton } from 'naive-ui'
+import { NBadge, NPopconfirm, NButton, type DataTableColumns } from 'naive-ui'
+import { Search } from '@lucide/vue'
 
 import { useGlobalState } from '../../store'
 import { api } from '../../api'
-import { getRouterPathWithLang } from '../../utils'
+import { getErrorMessage, getRouterPathWithLang, utcToLocalDate } from '../../utils'
+import { renderAddressExpiryCell, useNowMs } from '../../utils/address-expiry-cell'
 import AddressCredentialModal from '../../components/AddressCredentialModal.vue'
+import UiBadge from '@/components/ui/UiBadge.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiDialog from '@/components/ui/UiDialog.vue'
+import UiInput from '@/components/ui/UiInput.vue'
 
 import Login from '../common/Login.vue';
 
-const { jwt } = useGlobalState()
+const { jwt, openSettings, loading, useUTCDate } = useGlobalState()
 const message = useMessage()
 const router = useRouter()
 
 const { locale, t } = useScopedI18n('views.user.AddressManagement')
 const { t: credentialT } = useScopedI18n('components.AddressCredentialModal')
+const { t: accountT } = useScopedI18n('views.index.AccountSettings')
+const transferEmailInputId = `${useId()}-target-user-email`
+const nowMs = useNowMs()
 
-const data = ref([])
+interface BindAddressRow {
+    id: number
+    name: string
+    mail_count: number
+    send_count: number
+    expires_at?: string | null
+}
+
+interface AddressJwtResponse {
+    jwt: string
+}
+
+interface BindAddressListResponse {
+    results: BindAddressRow[]
+    count: number
+}
+
+const data = ref<BindAddressRow[]>([])
 const count = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const addressQuery = ref('')
 const activeQuery = ref('')
 const showTranferAddress = ref(false)
+const transferLoading = ref(false)
 const currentAddress = ref("")
 const currentAddressId = ref(0)
 const targetUserEmail = ref('')
@@ -32,20 +59,20 @@ const showAddressCredential = ref(false)
 const currentAddressCredential = ref('')
 const credentialAddress = ref('')
 
-const showCredential = async (row) => {
+const showCredential = async (row: BindAddressRow) => {
     try {
-        const { jwt: addressCredential } = await api.fetch(`/user_api/bind_address_jwt/${row.id}`)
+        const { jwt: addressCredential } = await api.fetch<AddressJwtResponse>(`/user_api/bind_address_jwt/${row.id}`)
         currentAddressCredential.value = addressCredential
         credentialAddress.value = row.name
         showAddressCredential.value = true
     } catch (error) {
-        message.error(error.message || "error")
+        message.error(getErrorMessage(error))
     }
 }
 
-const changeMailAddress = async (address_id) => {
+const changeMailAddress = async (address_id: number) => {
     try {
-        const res = await api.fetch(`/user_api/bind_address_jwt/${address_id}`);
+        const res = await api.fetch<AddressJwtResponse>(`/user_api/bind_address_jwt/${address_id}`);
         if (!res.jwt) {
             message.error("jwt not found");
             return;
@@ -55,11 +82,11 @@ const changeMailAddress = async (address_id) => {
         location.reload();
     } catch (error) {
         console.log(error)
-        message.error(error.message || "error");
+        message.error(getErrorMessage(error));
     }
 }
 
-const unbindAddress = async (address_id) => {
+const unbindAddress = async (address_id: number) => {
     try {
         const res = await api.fetch(`/user_api/unbind_address`, {
             method: 'POST',
@@ -73,11 +100,14 @@ const unbindAddress = async (address_id) => {
         }
     } catch (error) {
         console.log(error)
-        message.error(error.message || "error");
+        message.error(getErrorMessage(error));
     }
 }
 
 const transferAddress = async () => {
+    if (loading.value || transferLoading.value) {
+        return;
+    }
     if (!targetUserEmail.value) {
         message.error("targetUserEmail is required");
         return;
@@ -86,6 +116,7 @@ const transferAddress = async () => {
         message.error("currentAddressId is required");
         return;
     }
+    transferLoading.value = true;
     try {
         const res = await api.fetch(`/user_api/transfer_address`, {
             method: 'POST',
@@ -106,7 +137,9 @@ const transferAddress = async () => {
         targetUserEmail.value = "";
     } catch (error) {
         console.log(error)
-        message.error(error.message || "error");
+        message.error(getErrorMessage(error));
+    } finally {
+        transferLoading.value = false;
     }
 }
 
@@ -117,7 +150,7 @@ const fetchData = async () => {
             offset: String((page.value - 1) * pageSize.value),
         });
         if (activeQuery.value) params.set('query', activeQuery.value);
-        const { results, count: addressCount } = await api.fetch(
+        const { results, count: addressCount } = await api.fetch<BindAddressListResponse>(
             `/user_api/bind_address?${params.toString()}`
         );
         data.value = results;
@@ -126,7 +159,7 @@ const fetchData = async () => {
         }
     } catch (error) {
         console.log(error)
-        message.error(error.message || "error");
+        message.error(getErrorMessage(error));
     }
 }
 
@@ -145,7 +178,7 @@ const searchData = () => {
     }
 }
 
-const columns = [
+const columns = computed<DataTableColumns<BindAddressRow>>(() => [
     {
         title: t('emailAddress'),
         key: "name"
@@ -174,6 +207,13 @@ const columns = [
             })
         }
     },
+    ...(openSettings.value.enableAddressExpiry ? [{
+        title: t('expires_at'),
+        key: "expires_at",
+        render(row: BindAddressRow) {
+            return renderAddressExpiryCell(row.expires_at, useUTCDate.value, t, nowMs.value);
+        }
+    }] : []),
     {
         title: t('actions'),
         key: 'actions',
@@ -185,7 +225,7 @@ const columns = [
                         type: "primary",
                         onClick: () => showCredential(row)
                     },
-                    { default: () => credentialT('addressCredential') }
+                    { default: () => credentialT(openSettings.value.addressPasswordLoginOnly ? 'sessionToken' : 'addressCredential') }
                 ),
                 h(NPopconfirm,
                     {
@@ -207,6 +247,7 @@ const columns = [
                         tertiary: true,
                         type: "primary",
                         onClick: () => {
+                            if (transferLoading.value) return;
                             currentAddressId.value = row.id;
                             currentAddress.value = row.name;
                             showTranferAddress.value = true;
@@ -226,13 +267,13 @@ const columns = [
                             },
                             { default: () => t('unbindAddress') }
                         ),
-                        default: () => t('unbindAddressTip')
+                        default: () => t(openSettings.value.addressPasswordLoginOnly ? 'unbindPasswordTip' : 'unbindAddressTip')
                     }
                 ),
             ])
         }
     }
-]
+])
 
 onMounted(async () => {
     await fetchData()
@@ -247,35 +288,67 @@ watch([page, pageSize], async () => {
     <div>
         <AddressCredentialModal v-model:show="showAddressCredential" :address="credentialAddress"
             :jwt="currentAddressCredential" />
-        <n-modal v-model:show="showTranferAddress" preset="dialog" :title="t('transferAddress')">
-            <span>
-                <p>{{ t("transferAddressTip") }}</p>
-                <p>{{ t('transferAddress') + ": " + currentAddress }}</p>
-                <n-input v-model:value="targetUserEmail" :placeholder="t('targetUserEmail')" />
-            </span>
-            <template #action>
-                <n-button :loading="loading" @click="transferAddress" size="small" tertiary type="error">
+        <UiDialog
+            :show="showTranferAddress"
+            :title="t('transferAddress')"
+            class="tw:max-w-[460px]"
+            @update:show="(val: boolean) => { if (!transferLoading) showTranferAddress = val }"
+        >
+            <div class="tw:space-y-3">
+                <p class="tw:m-0 tw:text-sm tw:text-muted-foreground">{{ t("transferAddressTip") }}</p>
+                <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
+                    <span class="tw:text-xs tw:font-medium tw:text-muted-foreground">{{ t('transferAddress') }}:</span>
+                    <UiBadge variant="outline" class="tw:max-w-full tw:whitespace-normal tw:wrap-anywhere tw:text-start tw:font-mono">{{ currentAddress }}</UiBadge>
+                </div>
+                <div class="tw:space-y-1.5">
+                    <label :for="transferEmailInputId" class="tw:block tw:text-xs tw:font-medium tw:text-foreground">{{ t('targetUserEmail') }}</label>
+                    <UiInput v-model="targetUserEmail" :input-id="transferEmailInputId" :placeholder="t('targetUserEmail')" />
+                </div>
+            </div>
+            <div class="tw:mt-5 tw:flex tw:flex-wrap tw:justify-end tw:gap-2">
+                <UiButton
+                    variant="outline"
+                    size="sm"
+                    class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center"
+                    :disabled="transferLoading"
+                    @click="showTranferAddress = false"
+                >{{ accountT('cancel') }}</UiButton>
+                <UiButton variant="destructive" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" :loading="loading || transferLoading" @click="transferAddress">
                     {{ t('transferAddress') }}
-                </n-button>
-            </template>
-        </n-modal>
+                </UiButton>
+            </div>
+        </UiDialog>
         <n-tabs type="segment">
             <n-tab-pane name="address" :tab="t('address')">
-                <n-input-group style="margin-top: 10px;">
-                    <n-input v-model:value="addressQuery" data-testid="user-address-search" clearable :placeholder="t('addressQueryTip')"
-                        @keydown.enter="searchData" />
-                    <n-button @click="searchData" type="primary" tertiary>
-                        {{ t('query') }}
-                    </n-button>
-                </n-input-group>
-                <div class="address-table-scroll">
-                    <n-pagination v-model:page="page" v-model:page-size="pageSize" :item-count="count"
-                        :page-sizes="[20, 50, 100]" show-size-picker>
-                        <template #prefix="{ itemCount }">
-                            {{ t('itemCount') }}: {{ itemCount }}
-                        </template>
-                    </n-pagination>
-                    <n-data-table :columns="columns" :data="data" :bordered="false" embedded />
+                <div class="tw:mt-2.5 tw:space-y-3">
+                    <div class="tw:box-border tw:flex tw:flex-wrap tw:items-center tw:gap-2 tw:rounded-xl tw:border tw:border-border tw:bg-card tw:p-2.5 tw:shadow-2xs">
+                        <UiInput
+                            v-model="addressQuery"
+                            data-testid="user-address-search"
+                            size="sm"
+                            clearable
+                            :placeholder="t('addressQueryTip')"
+                            class="tw:min-w-[180px] tw:flex-1"
+                            @enter="searchData"
+                        >
+                            <template #prefix>
+                                <Search class="tw:h-3.5 tw:w-3.5" />
+                            </template>
+                        </UiInput>
+                        <UiButton variant="brand" size="sm" @click="searchData">
+                            <Search class="tw:h-3.5 tw:w-3.5 tw:shrink-0" />
+                            <span>{{ t('query') }}</span>
+                        </UiButton>
+                    </div>
+                    <div class="address-table-scroll tw:box-border tw:rounded-xl tw:border tw:border-border tw:bg-card tw:p-3 tw:shadow-xs">
+                        <n-pagination v-model:page="page" v-model:page-size="pageSize" :item-count="count"
+                            :page-sizes="[20, 50, 100]" show-size-picker>
+                            <template #prefix="{ itemCount }">
+                                {{ t('itemCount') }}: {{ itemCount }}
+                            </template>
+                        </n-pagination>
+                        <n-data-table :columns="columns" :data="data" :bordered="false" embedded />
+                    </div>
                 </div>
             </n-tab-pane>
             <n-tab-pane name="create_or_bind" :tab="t('create_or_bind')">

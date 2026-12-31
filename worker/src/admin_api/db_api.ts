@@ -1,6 +1,7 @@
 import { Context } from "hono";
 import { CONSTANTS } from "../constants";
 import utils from "../utils";
+import { compareVersions } from "../utils/version";
 
 const DB_INIT_QUERIES = `
 CREATE TABLE IF NOT EXISTS raw_mails (
@@ -10,6 +11,7 @@ CREATE TABLE IF NOT EXISTS raw_mails (
     address TEXT,
     raw TEXT,
     raw_blob BLOB,
+    raw_chunk_key TEXT,
     metadata TEXT,
     is_unread INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -21,11 +23,26 @@ CREATE INDEX IF NOT EXISTS idx_raw_mails_created_at ON raw_mails(created_at);
 
 CREATE INDEX IF NOT EXISTS idx_raw_mails_message_id ON raw_mails(message_id);
 
+CREATE INDEX IF NOT EXISTS idx_raw_mails_cleanup_unknown ON raw_mails(created_at, id, address);
+
+CREATE INDEX IF NOT EXISTS idx_raw_mails_source_domain_created_at ON raw_mails(lower(trim(substr(source, instr(source, '@') + 1), ' <>')), created_at, id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_mails_raw_chunk_key ON raw_mails(raw_chunk_key);
+
+CREATE TABLE IF NOT EXISTS raw_mail_chunks (
+    chunk_key TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (chunk_key, seq),
+    FOREIGN KEY (chunk_key) REFERENCES raw_mails(raw_chunk_key) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS address (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE,
     password TEXT,
     source_meta TEXT,
+    expires_at DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -37,6 +54,22 @@ CREATE INDEX IF NOT EXISTS idx_address_created_at ON address(created_at);
 CREATE INDEX IF NOT EXISTS idx_address_updated_at ON address(updated_at);
 
 CREATE INDEX IF NOT EXISTS idx_address_source_meta ON address(source_meta);
+
+CREATE INDEX IF NOT EXISTS idx_address_expires_at ON address(expires_at);
+
+CREATE TABLE IF NOT EXISTS mailbox_settings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    address_id INTEGER NOT NULL REFERENCES address(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    expires_at INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(address_id, scope, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mailbox_settings_expires_at ON mailbox_settings(expires_at) WHERE expires_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS auto_reply_mails (
     id INTEGER PRIMARY KEY,
@@ -56,6 +89,7 @@ CREATE TABLE IF NOT EXISTS address_sender (
     address TEXT UNIQUE,
     balance INTEGER DEFAULT 0,
     enabled INTEGER DEFAULT 1,
+    review_status TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -161,7 +195,7 @@ export default {
     },
     migrate: async (c: Context<HonoCustomType>) => {
         const version = await utils.getSetting(c, CONSTANTS.DB_VERSION_KEY);
-        if (version && version <= "v0.0.2") {
+        if (version && compareVersions(version, "v0.0.2") <= 0) {
             // migration to v0.0.3: add password column
             const tableInfo = await c.env.DB.prepare(
                 `PRAGMA table_info(address)`
@@ -173,7 +207,7 @@ export default {
                 await c.env.DB.exec(`ALTER TABLE address ADD COLUMN password TEXT;`);
             }
         }
-        if (version && version <= "v0.0.3") {
+        if (version && compareVersions(version, "v0.0.3") <= 0) {
             // migration to v0.0.4: add metadata column
             const tableInfo = await c.env.DB.prepare(
                 `PRAGMA table_info(raw_mails)`
@@ -185,7 +219,7 @@ export default {
                 await c.env.DB.exec(`ALTER TABLE raw_mails ADD COLUMN metadata TEXT;`);
             }
         }
-        if (version && version <= "v0.0.4") {
+        if (version && compareVersions(version, "v0.0.4") <= 0) {
             // migration to v0.0.5: add source_meta column
             const tableInfo = await c.env.DB.prepare(
                 `PRAGMA table_info(address)`
@@ -198,11 +232,11 @@ export default {
                 await c.env.DB.exec(`CREATE INDEX IF NOT EXISTS idx_address_source_meta ON address(source_meta);`);
             }
         }
-        if (version && version <= "v0.0.5") {
+        if (version && compareVersions(version, "v0.0.5") <= 0) {
             // migration to v0.0.6: add message_id index on raw_mails
             await c.env.DB.exec(`CREATE INDEX IF NOT EXISTS idx_raw_mails_message_id ON raw_mails(message_id);`);
         }
-        if (version && version <= "v0.0.6") {
+        if (version && compareVersions(version, "v0.0.6") <= 0) {
             // migration to v0.0.7: add raw_blob column for gzip compressed email storage
             const tableInfo = await c.env.DB.prepare(
                 `PRAGMA table_info(raw_mails)`
@@ -214,7 +248,7 @@ export default {
                 await c.env.DB.exec(`ALTER TABLE raw_mails ADD COLUMN raw_blob BLOB;`);
             }
         }
-        if (version && version <= "v0.0.7") {
+        if (version && compareVersions(version, "v0.0.7") <= 0) {
             const tableInfo = await c.env.DB.prepare(`PRAGMA table_info(raw_mails)`).all();
             if (!tableInfo.results?.some((col: any) => col.name === 'is_unread')) {
                 await c.env.DB.exec(
@@ -222,7 +256,37 @@ export default {
                 );
             }
         }
-        if (version != CONSTANTS.DB_VERSION) {
+        if (!version || compareVersions(version, "v0.0.10") <= 0) {
+            // migration to v0.0.11: add expires_at column when address table already exists without it
+            const tableInfo = await c.env.DB.prepare(`PRAGMA table_info(address)`).all();
+            if (tableInfo.results && tableInfo.results.length > 0
+                && !tableInfo.results.some((col: any) => col.name === 'expires_at')) {
+                try {
+                    await c.env.DB.exec(`ALTER TABLE address ADD COLUMN expires_at DATETIME;`);
+                } catch (error) {
+                    const refreshedInfo = await c.env.DB.prepare(`PRAGMA table_info(address)`).all();
+                    if (!refreshedInfo.results?.some((col: any) => col.name === 'expires_at')) {
+                        throw error;
+                    }
+                }
+            }
+        }
+        if (!version || compareVersions(version, "v0.0.11") <= 0) {
+            // migration to v0.0.12: add raw_chunk_key before DB_INIT_QUERIES creates raw_mail_chunks,
+            // whose foreign key needs it (and its unique index) on raw_mails
+            const tableInfo = await c.env.DB.prepare(`PRAGMA table_info(raw_mails)`).all();
+            if (tableInfo.results && tableInfo.results.length > 0
+                && !tableInfo.results.some((col: any) => col.name === 'raw_chunk_key')) {
+                await c.env.DB.exec(`ALTER TABLE raw_mails ADD COLUMN raw_chunk_key TEXT;`);
+            }
+        }
+        if (!version || compareVersions(version, "v0.0.14") < 0) {
+            const tableInfo = await c.env.DB.prepare(`PRAGMA table_info(address_sender)`).all();
+            if (tableInfo.results.length && !tableInfo.results.some(col => col.name === 'review_status')) {
+                await c.env.DB.exec(`ALTER TABLE address_sender ADD COLUMN review_status TEXT;`);
+            }
+        }
+        if (!version || compareVersions(version, CONSTANTS.DB_VERSION) < 0) {
             // remove all \r and \n characters from the query string
             // split by ; and join with a ;\n
             const query = DB_INIT_QUERIES.replace(/[\r\n]/g, "")
@@ -247,7 +311,7 @@ export default {
         const sizeResult = await c.env.DB.prepare("SELECT 1").run();
         return c.json({
             need_initialization: !version,
-            need_migration: version && version != CONSTANTS.DB_VERSION,
+            need_migration: version && compareVersions(version, CONSTANTS.DB_VERSION) < 0,
             current_db_version: version,
             code_db_version: CONSTANTS.DB_VERSION,
             database_size: sizeResult.meta.size_after ?? null

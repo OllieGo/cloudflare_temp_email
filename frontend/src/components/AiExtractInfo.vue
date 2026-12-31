@@ -1,12 +1,14 @@
-<script setup>
-import { computed } from 'vue';
+<script setup lang="ts">
+import { computed, type Component } from 'vue';
 import { useScopedI18n } from '@/i18n/app';
 import { ContentCopyOutlined, LinkRound, CodeRound } from '@vicons/material';
 import { useMessage } from 'naive-ui';
 import { useGlobalState } from '../store';
+import { useIsMobile } from '../utils/composables';
 
 const message = useMessage();
 const { isDark } = useGlobalState();
+const isMobile = useIsMobile();
 
 // Dark mode: use Gmail's softer blue (#A8C7FA) for better readability
 const alertThemeOverrides = computed(() => {
@@ -45,10 +47,16 @@ const props = defineProps({
   }
 });
 
-const aiExtract = computed(() => {
+interface AiExtractData {
+  type: string;
+  result: string;
+  result_text?: string;
+}
+
+const aiExtract = computed<AiExtractData | null>(() => {
   if (!props.metadata) return null;
   try {
-    const data = JSON.parse(props.metadata);
+    const data = JSON.parse(props.metadata) as { ai_extract?: AiExtractData | null };
     return data.ai_extract || null;
   } catch (e) {
     return null;
@@ -57,7 +65,7 @@ const aiExtract = computed(() => {
 
 const typeLabel = computed(() => {
   if (!aiExtract.value) return '';
-  const typeMap = {
+  const typeMap: Record<string, string> = {
     auth_code: t('authCode'),
     auth_link: t('authLink'),
     service_link: t('serviceLink'),
@@ -67,16 +75,16 @@ const typeLabel = computed(() => {
   return typeMap[aiExtract.value.type] || '';
 });
 
-const typeIcon = computed(() => {
-  if (!aiExtract.value) return null;
-  const iconMap = {
+const typeIcon = computed<Component | undefined>(() => {
+  if (!aiExtract.value) return undefined;
+  const iconMap: Record<string, Component> = {
     auth_code: CodeRound,
     auth_link: LinkRound,
     service_link: LinkRound,
     subscription_link: LinkRound,
     other_link: LinkRound,
   };
-  return iconMap[aiExtract.value.type] || null;
+  return iconMap[aiExtract.value.type];
 });
 
 const isLink = computed(() => {
@@ -94,6 +102,7 @@ const displayText = computed(() => {
 });
 
 const copyToClipboard = async () => {
+  if (!aiExtract.value) return;
   try {
     await navigator.clipboard.writeText(aiExtract.value.result);
     message.success(t('copySuccess'));
@@ -103,7 +112,7 @@ const copyToClipboard = async () => {
 };
 
 const openLink = () => {
-  if (isLink.value && aiExtract.value.result) {
+  if (isLink.value && aiExtract.value?.result) {
     window.open(aiExtract.value.result, '_blank');
   }
 };
@@ -122,6 +131,7 @@ const openLink = () => {
         <n-text v-if="aiExtract.type === 'auth_code'" strong style="font-size: 18px; font-family: monospace;">
           {{ aiExtract.result }}
         </n-text>
+        <span v-else-if="isMobile" style="overflow-wrap: anywhere;">{{ displayText }}</span>
         <n-ellipsis v-else style="max-width: 400px;">
           {{ displayText }}
         </n-ellipsis>
@@ -139,7 +149,7 @@ const openLink = () => {
       <template #icon>
         <n-icon :component="typeIcon" />
       </template>
-      <n-ellipsis style="max-width: 150px;">
+      <n-ellipsis :tooltip="!isMobile" style="max-width: 150px;">
         {{ typeLabel }}: {{ displayText }}
       </n-ellipsis>
     </n-tag>

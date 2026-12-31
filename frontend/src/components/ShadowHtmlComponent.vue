@@ -1,9 +1,11 @@
 <template>
-    <div v-if="useFallback" v-html="htmlContent"></div>
-    <div v-else ref="shadowHost"></div>
+    <div class="mail-boundary">
+        <div v-if="useFallback" class="mail-document" :dir="direction" v-html="htmlContent"></div>
+        <div v-else ref="shadowHost" class="mail-document" :dir="direction"></div>
+    </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 
 const props = defineProps({
@@ -11,14 +13,18 @@ const props = defineProps({
         type: String,
         required: true,
     },
+    direction: {
+        type: String,
+        default: 'ltr',
+    },
     isDark: {
         type: Boolean,
         default: false,
     },
 });
 
-const shadowHost = ref(null);
-let shadowRoot = null;
+const shadowHost = ref<HTMLDivElement | null>(null);
+let shadowRoot: ShadowRoot | null = null;
 const useFallback = ref(false);
 
 /**
@@ -44,13 +50,7 @@ const renderShadowDom = () => {
 
         // Update content if Shadow DOM exists
         if (shadowRoot) {
-            const darkModeStyle = props.isDark
-                ? `<style>
-                    :host { color: #e0e0e0; }
-                    a { color: #A8C7FA; }
-                   </style>`
-                : '';
-            shadowRoot.innerHTML = darkModeStyle + props.htmlContent;
+            shadowRoot.innerHTML = props.htmlContent;
         }
     } catch (error) {
         console.error('Failed to render Shadow DOM, falling back to v-html:', error);
@@ -83,3 +83,14 @@ watch(() => [props.htmlContent, props.isDark], () => {
     renderShadowDom();
 }, { flush: 'post' });
 </script>
+
+<style scoped>
+.mail-boundary {
+    all: initial;
+    display: block;
+    width: 100%;
+    color-scheme: normal;
+    color: CanvasText;
+    background-color: Canvas;
+}
+</style>

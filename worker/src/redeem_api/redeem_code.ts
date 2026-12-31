@@ -1,8 +1,9 @@
 import { Context, Next } from 'hono';
 
-import { generateRandomName, newAddress as createAddress } from '../common';
+import { newAddress as createAddress } from '../common';
+import { generateRandomName } from '../utils/address_creation';
 import i18n from '../i18n';
-import { ensureDefaultSendBalance } from '../mails_api/send_balance';
+import { ensureDefaultSendBalance, prepareSendBalanceRedemption } from '../mails_api/send_balance';
 import {
     getBooleanValue,
     getIntValue,
@@ -299,14 +300,10 @@ const redeemSendBalance = async (
              SET redeemed = 1, redeemed_at = datetime('now'), result = ?, updated_at = datetime('now')
              WHERE id = ? AND code = ? AND redeem_type = ? AND value = ?
              AND enabled = 1 AND redeemed = 0
-             AND datetime(expires_at) > datetime('now')`
-        ).bind(encryptedResult, row.id, row.code, row.redeem_type, row.value),
-        c.env.DB.prepare(
-            `INSERT INTO address_sender(address, balance, enabled)
-             SELECT ?, ?, 1 WHERE changes() = 1
-             ON CONFLICT(address) DO UPDATE SET
-             balance = COALESCE(address_sender.balance, 0) + excluded.balance`
-        ).bind(address, redeemValue.amount),
+             AND datetime(expires_at) > datetime('now')
+             AND EXISTS (SELECT 1 FROM address WHERE id = ? AND name = ?)`
+        ).bind(encryptedResult, row.id, row.code, row.redeem_type, row.value, addressExists, address),
+        await prepareSendBalanceRedemption(c, address, redeemValue.amount),
     ]);
     if ((results[0].meta.changes ?? 0) !== 1 || (results[1].meta.changes ?? 0) !== 1) {
         return c.text(msgs.RedeemCodeUnavailableMsg, 409);

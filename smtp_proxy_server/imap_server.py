@@ -1,7 +1,9 @@
+import hashlib
 import json
 import logging
 
 import httpx
+from OpenSSL import SSL
 from twisted.mail import imap4
 from zope.interface import implementer
 from twisted.cred.portal import Portal, IRealm
@@ -27,26 +29,6 @@ class SimpleIMAPServer(imap4.IMAP4Server):
         imap4.IMAP4Server.__init__(
             self, chal=chal, contextFactory=context_factory
         )
-
-    def lineReceived(self, line):
-        _logger.debug("C: %s", line)
-        return imap4.IMAP4Server.lineReceived(self, line)
-
-    def sendLine(self, line):
-        _logger.debug("S: %s", line)
-        return imap4.IMAP4Server.sendLine(self, line)
-
-    def connectionMade(self):
-        """Wrap transport to log raw data sent to client."""
-        imap4.IMAP4Server.connectionMade(self)
-        real_write_seq = self.transport.writeSequence
-        def logging_write_seq(data):
-            joined = b''.join(data)
-            for line in joined.split(b'\r\n'):
-                if line:
-                    _logger.debug("S-RAW: %s", line[:300])
-            return real_write_seq(data)
-        self.transport.writeSequence = logging_write_seq
 
     @staticmethod
     def _fetch_implies_seen(query):
@@ -192,36 +174,94 @@ class CustomChecker:
 
         if self._is_jwt(password):
             _logger.info("Login via JWT token")
-            return defer.succeed(json.dumps({
+            d = defer.succeed(json.dumps({
                 "username": username,
                 "password": password,
             }))
+        else:
+            # Not a JWT — try address+password login via backend
+            _logger.info("Login via address+password")
+            d = threads.deferToThread(self._login_with_password, username, password)
 
-        # Not a JWT — try address+password login via backend
-        _logger.info("Login via address+password")
-        d = threads.deferToThread(self._login_with_password, username, password)
-        return d
+        # Log only the outcome: never the password or the avatarId (it holds the JWT).
+        def _ok(result):
+            _logger.info("Login succeeded for %s", username)
+            return result
+
+        def _fail(failure):
+            _logger.warning("Login failed for %s: %s", username, failure.getErrorMessage())
+            return failure
+
+        return d.addCallbacks(_ok, _fail)
 
     @staticmethod
-    def _login_with_password(username: str, password: str) -> str:
-        """Exchange address+password for a JWT via backend."""
-        res = httpx.post(
-            f"{settings.proxy_url}/api/address_login",
-            json={"email": username, "password": password},
-            headers={
-                "x-custom-auth": settings.basic_password,
-                "Content-Type": "application/json",
-            },
-            timeout=settings.imap_http_timeout,
-        )
-        if res.status_code == 200:
-            jwt = res.json().get("jwt")
-            if jwt:
-                return json.dumps({
-                    "username": username,
-                    "password": jwt,
-                })
-        raise cred_error.UnauthorizedLogin(f"address_login failed: {res.status_code}")
+    def _is_sha256_digest(value: str) -> bool:
+        return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+    @classmethod
+    def _password_candidates(cls, password: str):
+        """Return the address passwords to try: the stored digest, plus the
+        hashed form for users whose plaintext happens to be 64 hex chars."""
+        digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        if cls._is_sha256_digest(password):
+            return (password, digest)
+        return (digest,)
+
+    @classmethod
+    def _login_with_password(cls, username: str, password: str) -> str:
+        """Exchange address+password for a JWT via backend.
+
+        IMAP clients do not hash address passwords the way the web UI does,
+        so send the SHA-256 digest expected by /api/address_login while still
+        accepting a digest typed by an existing user. A second attempt is only
+        made when the first one is rejected with 401, so other failures (403,
+        404, 429, 5xx) never cost a second login attempt.
+        """
+        candidates = cls._password_candidates(password)
+        status = None
+        for index, candidate in enumerate(candidates):
+            try:
+                res = httpx.post(
+                    f"{settings.proxy_url}/api/address_login",
+                    json={"email": username, "password": candidate},
+                    headers={
+                        "x-custom-auth": settings.basic_password,
+                        "Content-Type": "application/json",
+                    },
+                    timeout=settings.imap_http_timeout,
+                )
+            except httpx.RequestError as exc:
+                _logger.warning("address_login request failed: %s", type(exc).__name__)
+                raise cred_error.UnauthorizedLogin("address_login request failed") from None
+            status = res.status_code
+            if status == 200:
+                jwt = res.json().get("jwt")
+                if jwt:
+                    return json.dumps({
+                        "username": username,
+                        "password": jwt,
+                    })
+            if index + 1 >= len(candidates) or status != 401:
+                break
+        raise cred_error.UnauthorizedLogin(f"address_login failed: {status}")
+
+
+class ChainedOpenSSLContextFactory(ssl.DefaultOpenSSLContextFactory):
+    """Server context factory that also sends the intermediate certificates.
+
+    ``DefaultOpenSSLContextFactory`` loads the certificate file with
+    ``use_certificate_file``, which only reads the first certificate of a
+    fullchain PEM. Load the whole chain instead, like ``load_cert_chain``
+    does for the SMTP server.
+    """
+
+    def cacheContext(self):
+        if self._context is None:
+            ctx = self._contextFactory(self.sslmethod)
+            ctx.set_options(SSL.OP_NO_SSLv2)
+            ctx.use_certificate_chain_file(self.certificateFileName)
+            ctx.use_privatekey_file(self.privateKeyFileName)
+            self._context = ctx
 
 
 def start_imap_server():
@@ -236,7 +276,7 @@ def start_imap_server():
         )
     if has_cert and has_key:
         _logger.info("TLS enabled for IMAP (STARTTLS)")
-        context_factory = ssl.DefaultOpenSSLContextFactory(
+        context_factory = ChainedOpenSSLContextFactory(
             settings.imap_tls_key,
             settings.imap_tls_cert,
         )

@@ -1,13 +1,38 @@
-<script setup>
-import { ref } from 'vue'
+<script setup lang="ts">
+import { h, ref, useId } from 'vue'
 import { useScopedI18n } from '@/i18n/app'
-import { startRegistration } from '@simplewebauthn/browser';
-import { NButton, NPopconfirm } from 'naive-ui'
+import { startRegistration, type PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
+import { NButton, type DataTableColumns } from 'naive-ui'
+import { KeyRound, LogOut, Plus } from '@lucide/vue'
 
 import { useGlobalState } from '../../store'
 import { api } from '../../api'
+import { getErrorMessage } from '../../utils'
+import { useIsMobile } from '../../utils/composables'
+import UiAlert from '@/components/ui/UiAlert.vue'
+import UiButton from '@/components/ui/UiButton.vue'
+import UiDialog from '@/components/ui/UiDialog.vue'
+import UiInput from '@/components/ui/UiInput.vue'
+import UiSeparator from '@/components/ui/UiSeparator.vue'
 
-const { userJwt, userSettings, } = useGlobalState()
+interface PasskeyItem {
+    passkey_id: string
+    passkey_name: string
+    created_at: string
+    updated_at: string
+}
+
+interface NavigatorWithUserAgentData extends Navigator {
+    userAgentData?: {
+        platform?: string
+    }
+}
+
+const { userJwt, userSettings } = useGlobalState()
+const isMobile = useIsMobile()
+const createPasskeyLoading = ref(false)
+const renamePasskeyLoading = ref(false)
+const deletePasskeyLoading = ref(false)
 const message = useMessage()
 
 const showLogout = ref(false)
@@ -15,10 +40,16 @@ const showCreatePasskey = ref(false)
 const passkeyName = ref('')
 const showPasskeyList = ref(false)
 const showRenamePasskey = ref(false)
-const currentPasskeyId = ref(null)
+const showDeletePasskey = ref(false)
+const currentPasskeyId = ref<string | null>(null)
 const currentPasskeyName = ref('')
+const deletePasskeyId = ref<string | null>(null)
 
 const { t } = useScopedI18n('views.user.UserSettings')
+const { t: accountT } = useScopedI18n('views.index.AccountSettings')
+const passkeyFieldPrefix = useId()
+const createPasskeyInputId = `${passkeyFieldPrefix}-create-passkey`
+const renamePasskeyInputId = `${passkeyFieldPrefix}-rename-passkey`
 
 
 const logout = async () => {
@@ -27,8 +58,12 @@ const logout = async () => {
 }
 
 const createPasskey = async () => {
+    if (createPasskeyLoading.value) {
+        return
+    }
+    createPasskeyLoading.value = true
     try {
-        const options = await api.fetch(`/user_api/passkey/register_request`, {
+        const options = await api.fetch<PublicKeyCredentialCreationOptionsJSON>(`/user_api/passkey/register_request`, {
             method: 'POST',
             body: JSON.stringify({
                 domain: location.hostname,
@@ -42,7 +77,7 @@ const createPasskey = async () => {
             body: JSON.stringify({
                 origin: location.origin,
                 passkey_name: passkeyName.value || (
-                    (window.navigator.userAgentData?.platform || "Unknown")
+                    ((window.navigator as NavigatorWithUserAgentData).userAgentData?.platform || "Unknown")
                     + ": " + Math.random().toString(36).substring(7)
                 ),
                 credential
@@ -51,14 +86,27 @@ const createPasskey = async () => {
         message.success(t('passkeyCreated'));
     } catch (e) {
         console.error(e)
-        message.error(e.message)
+        message.error(getErrorMessage(e))
     } finally {
+        createPasskeyLoading.value = false
         passkeyName.value = ''
         showCreatePasskey.value = false
     }
 }
 
-const passkeyColumns = [
+const openRenamePasskey = (row: PasskeyItem) => {
+    if (renamePasskeyLoading.value) return;
+    showRenamePasskey.value = true;
+    currentPasskeyId.value = row.passkey_id;
+}
+
+const openDeletePasskey = (row: PasskeyItem) => {
+    if (deletePasskeyLoading.value) return;
+    deletePasskeyId.value = row.passkey_id;
+    showDeletePasskey.value = true;
+}
+
+const passkeyFields = [
     {
         title: "Passkey ID",
         key: "passkey_id"
@@ -74,7 +122,11 @@ const passkeyColumns = [
     {
         title: t('updated_at'),
         key: "updated_at"
-    },
+    }
+] as const
+
+const passkeyColumns: DataTableColumns<PasskeyItem> = [
+    ...passkeyFields,
     {
         title: t('actions'),
         key: 'actions',
@@ -85,37 +137,17 @@ const passkeyColumns = [
                         {
                             tertiary: true,
                             type: "primary",
-                            onClick: () => {
-                                showRenamePasskey.value = true;
-                                currentPasskeyId.value = row.passkey_id;
-                            }
+                            onClick: () => openRenamePasskey(row)
                         },
                         { default: () => t('renamePasskey') }
                     ),
-                    h(NPopconfirm,
+                    h(NButton,
                         {
-                            onPositiveClick: async () => {
-                                try {
-                                    await api.fetch(`/user_api/passkey/${row.passkey_id}`, {
-                                        method: 'DELETE'
-                                    })
-                                    await fetchPasskeyList()
-                                } catch (e) {
-                                    console.error(e)
-                                    message.error(e.message)
-                                }
-                            }
+                            tertiary: true,
+                            type: "error",
+                            onClick: () => openDeletePasskey(row)
                         },
-                        {
-                            trigger: () => h(NButton,
-                                {
-                                    tertiary: true,
-                                    type: "error",
-                                },
-                                { default: () => t('deletePasskey') }
-                            ),
-                            default: () => `${t('deletePasskey')}?`
-                        }
+                        { default: () => t('deletePasskey') }
                     ),
                 ]
             ])
@@ -123,19 +155,23 @@ const passkeyColumns = [
     }
 ]
 
-const passkeyData = ref([])
+const passkeyData = ref<PasskeyItem[]>([])
 
 const fetchPasskeyList = async () => {
     try {
-        const data = await api.fetch(`/user_api/passkey`)
+        const data = await api.fetch<PasskeyItem[]>(`/user_api/passkey`)
         passkeyData.value = data
     } catch (e) {
         console.error(e)
-        message.error(e.message)
+        message.error(getErrorMessage(e))
     }
 }
 
 const renamePasskey = async () => {
+    if (renamePasskeyLoading.value) {
+        return
+    }
+    renamePasskeyLoading.value = true
     try {
         await api.fetch(`/user_api/passkey/rename`, {
             method: 'POST',
@@ -147,76 +183,163 @@ const renamePasskey = async () => {
         await fetchPasskeyList()
     } catch (e) {
         console.error(e)
-        message.error(e.message)
+        message.error(getErrorMessage(e))
     } finally {
+        renamePasskeyLoading.value = false
         currentPasskeyName.value = ''
         showRenamePasskey.value = false
+    }
+}
+
+const deletePasskey = async () => {
+    const targetId = deletePasskeyId.value
+    if (deletePasskeyLoading.value || !targetId) {
+        return
+    }
+    deletePasskeyLoading.value = true
+    try {
+        await api.fetch(`/user_api/passkey/${targetId}`, {
+            method: 'DELETE'
+        })
+        await fetchPasskeyList()
+        if (deletePasskeyId.value === targetId) {
+            showDeletePasskey.value = false
+            deletePasskeyId.value = null
+        }
+    } catch (e) {
+        console.error(e)
+        message.error(getErrorMessage(e))
+    } finally {
+        deletePasskeyLoading.value = false
     }
 }
 </script>
 
 <template>
-    <div class="center" v-if="userSettings.user_email">
-        <n-card :bordered="false" embedded>
-            <n-button @click="showPasskeyList = true; fetchPasskeyList();" secondary block strong>
-                {{ t('showPasskeyList') }}
-            </n-button>
-            <n-button @click="showCreatePasskey = true" type="primary" secondary block strong>
-                {{ t('createPasskey') }}
-            </n-button>
-            <n-alert :show-icon="false" :bordered="false">
-                <span>
-                    {{ t('passordTip') }}
-                </span>
-            </n-alert>
-            <n-button @click="showLogout = true" secondary block strong>
-                {{ t('logout') }}
-            </n-button>
-        </n-card>
-        <n-modal v-model:show="showCreatePasskey" preset="dialog" :title="t('createPasskey')">
-            <n-input v-model:value="passkeyName" :placeholder="t('passkeyNamePlaceholder')" />
-            <template #action>
-                <n-button :loading="loading" @click="createPasskey" size="small" tertiary type="primary">
+    <div class="tw:mx-auto tw:w-full tw:max-w-[800px] tw:text-start" v-if="userSettings.user_email">
+        <div class="tw:box-border tw:rounded-xl tw:border tw:border-border tw:bg-card tw:p-4 tw:sm:p-5 tw:shadow-xs tw:space-y-3">
+            <div class="tw:flex tw:flex-col tw:gap-2.5">
+                <UiButton variant="brand" size="md" block @click="showCreatePasskey = true">
+                    <Plus class="tw:h-4 tw:w-4 tw:shrink-0" />
+                    <span>{{ t('createPasskey') }}</span>
+                </UiButton>
+                <UiButton variant="outline" size="md" block @click="showPasskeyList = true; fetchPasskeyList();">
+                    <KeyRound class="tw:h-4 tw:w-4 tw:shrink-0" />
+                    <span>{{ t('showPasskeyList') }}</span>
+                </UiButton>
+            </div>
+            <UiAlert variant="info">
+                <span>{{ t('passordTip') }}</span>
+            </UiAlert>
+            <UiSeparator />
+            <UiButton variant="destructive-outline" size="md" block @click="showLogout = true">
+                <LogOut class="tw:h-4 tw:w-4 tw:shrink-0" />
+                <span>{{ t('logout') }}</span>
+            </UiButton>
+        </div>
+
+        <UiDialog
+            :show="showCreatePasskey"
+            :title="t('createPasskey')"
+            class="tw:max-w-[440px]"
+            @update:show="(val: boolean) => { if (!createPasskeyLoading) showCreatePasskey = val }"
+        >
+            <div class="tw:space-y-1.5">
+                <label :for="createPasskeyInputId" class="tw:block tw:text-xs tw:font-medium tw:text-foreground">{{ t('passkey_name') }}</label>
+                <UiInput v-model="passkeyName" :input-id="createPasskeyInputId" :placeholder="t('passkeyNamePlaceholder')" />
+            </div>
+            <div class="tw:mt-5 tw:flex tw:flex-wrap tw:justify-end tw:gap-2">
+                <UiButton
+                    variant="outline"
+                    size="sm"
+                    class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center"
+                    :disabled="createPasskeyLoading"
+                    @click="showCreatePasskey = false"
+                >{{ accountT('cancel') }}</UiButton>
+                <UiButton variant="brand" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" :loading="createPasskeyLoading" @click="createPasskey">
                     {{ t('createPasskey') }}
-                </n-button>
-            </template>
-        </n-modal>
-        <n-modal v-model:show="showRenamePasskey" preset="dialog" :title="t('renamePasskey')">
-            <n-input v-model:value="currentPasskeyName" :placeholder="t('renamePasskeyNamePlaceholder')" />
-            <template #action>
-                <n-button :loading="loading" @click="renamePasskey" size="small" tertiary type="primary">
+                </UiButton>
+            </div>
+        </UiDialog>
+
+        <UiDialog
+            :show="showRenamePasskey"
+            :title="t('renamePasskey')"
+            class="tw:max-w-[440px]"
+            @update:show="(val: boolean) => { if (!renamePasskeyLoading) showRenamePasskey = val }"
+        >
+            <div class="tw:space-y-1.5">
+                <label :for="renamePasskeyInputId" class="tw:block tw:text-xs tw:font-medium tw:text-foreground">{{ t('passkey_name') }}</label>
+                <UiInput v-model="currentPasskeyName" :input-id="renamePasskeyInputId" :placeholder="t('renamePasskeyNamePlaceholder')" />
+            </div>
+            <div class="tw:mt-5 tw:flex tw:flex-wrap tw:justify-end tw:gap-2">
+                <UiButton
+                    variant="outline"
+                    size="sm"
+                    class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center"
+                    :disabled="renamePasskeyLoading"
+                    @click="showRenamePasskey = false"
+                >{{ accountT('cancel') }}</UiButton>
+                <UiButton variant="brand" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" :loading="renamePasskeyLoading" @click="renamePasskey">
                     {{ t('renamePasskey') }}
-                </n-button>
-            </template>
-        </n-modal>
-        <n-modal v-model:show="showPasskeyList" preset="card" :title="t('showPasskeyList')">
-            <n-data-table :columns="passkeyColumns" :data="passkeyData" :bordered="false" embedded />
-        </n-modal>
-        <n-modal v-model:show="showLogout" preset="dialog" :title="t('logout')">
-            <p>{{ t('logoutConfirm') }}</p>
-            <template #action>
-                <n-button :loading="loading" @click="logout" size="small" tertiary type="warning">
+                </UiButton>
+            </div>
+        </UiDialog>
+
+        <UiDialog v-model:show="showPasskeyList" :title="t('showPasskeyList')" class="tw:max-w-[760px]">
+            <div v-if="isMobile" class="tw:space-y-3">
+                <n-empty v-if="!passkeyData.length" />
+                <div v-for="row in passkeyData" :key="row.passkey_id" class="tw:rounded-lg tw:border tw:border-border tw:p-3 tw:text-start">
+                    <dl class="tw:m-0 tw:space-y-2 tw:wrap-anywhere">
+                        <div v-for="field in passkeyFields" :key="field.key">
+                            <dt class="tw:text-xs tw:text-muted-foreground">{{ field.title }}</dt>
+                            <dd class="tw:m-0 tw:text-sm">{{ row[field.key] }}</dd>
+                        </div>
+                    </dl>
+                    <div class="tw:mt-3 tw:grid tw:gap-2">
+                        <UiButton variant="outline" class="tw:h-auto tw:min-h-9 tw:whitespace-normal" @click="openRenamePasskey(row)">
+                            {{ t('renamePasskey') }}
+                        </UiButton>
+                        <UiButton variant="destructive-outline" class="tw:h-auto tw:min-h-9 tw:whitespace-normal" @click="openDeletePasskey(row)">
+                            {{ t('deletePasskey') }}
+                        </UiButton>
+                    </div>
+                </div>
+            </div>
+            <div v-else class="tw:max-w-full tw:overflow-x-auto tw:rounded-lg tw:border tw:border-border">
+                <n-data-table :columns="passkeyColumns" :data="passkeyData" :bordered="false" embedded />
+            </div>
+        </UiDialog>
+
+        <UiDialog
+            :show="showDeletePasskey"
+            :title="t('deletePasskey')"
+            class="tw:max-w-[440px]"
+            @update:show="(val: boolean) => { if (!deletePasskeyLoading) showDeletePasskey = val }"
+        >
+            <p class="tw:m-0 tw:text-sm tw:text-muted-foreground">{{ `${t('deletePasskey')}?` }}</p>
+            <div class="tw:mt-5 tw:flex tw:flex-wrap tw:justify-end tw:gap-2">
+                <UiButton
+                    variant="outline"
+                    size="sm"
+                    class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center"
+                    :disabled="deletePasskeyLoading"
+                    @click="showDeletePasskey = false"
+                >{{ accountT('cancel') }}</UiButton>
+                <UiButton variant="destructive" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" :loading="deletePasskeyLoading" @click="deletePasskey">
+                    {{ t('deletePasskey') }}
+                </UiButton>
+            </div>
+        </UiDialog>
+
+        <UiDialog v-model:show="showLogout" :title="t('logout')" class="tw:max-w-[440px]">
+            <p class="tw:m-0 tw:text-sm tw:text-muted-foreground">{{ t('logoutConfirm') }}</p>
+            <div class="tw:mt-5 tw:flex tw:flex-wrap tw:justify-end tw:gap-2">
+                <UiButton variant="outline" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" @click="showLogout = false">{{ accountT('cancel') }}</UiButton>
+                <UiButton variant="destructive" size="sm" class="tw:h-auto tw:min-h-8 tw:max-w-full tw:whitespace-normal tw:py-1.5 tw:text-center" @click="logout">
                     {{ t('logout') }}
-                </n-button>
-            </template>
-        </n-modal>
+                </UiButton>
+            </div>
+        </UiDialog>
     </div>
 </template>
-
-<style scoped>
-.center {
-    display: flex;
-    justify-content: center;
-}
-
-
-.n-card {
-    max-width: 800px;
-    text-align: left;
-}
-
-.n-button {
-    margin-top: 10px;
-    margin-bottom: 10px;
-}
-</style>
